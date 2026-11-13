@@ -16,6 +16,7 @@ import mimetypes
 import os
 import re
 from pathlib import Path
+from time import monotonic
 from urllib.parse import unquote as _unquote
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -117,6 +118,9 @@ class MattermostAdapter(BasePlatformAdapter):
         self._ws_task: Optional[asyncio.Task] = None
         self._reconnect_task: Optional[asyncio.Task] = None
         self._closing = False
+        self._typing_lock = asyncio.Lock()
+        self._typing_retry_at = 0.0
+        self._typing_failures = 0
         # Reply mode: "thread" to nest replies, "off" for flat messages.
         self._reply_mode: str = (
             config.extra.get("reply_mode", "") or _get_scoped_secret("MATTERMOST_REPLY_MODE", "off")).lower()
@@ -150,6 +154,9 @@ class MattermostAdapter(BasePlatformAdapter):
             return {}
         url = f"{self._base_url}/api/v4/{path.lstrip('/')}"
         is_post = method == "POST"
+        log_error = logger.error
+        if is_post and path == f"users/{self._bot_user_id}/typing":
+            log_error = logger.debug if self._typing_failures else logger.warning
         if is_post:
             self._last_post_status, self._last_post_error = None, ""
         kwargs: dict[str, Any] = {"headers": self._headers()}
@@ -165,13 +172,13 @@ class MattermostAdapter(BasePlatformAdapter):
                     body = await resp.text()
                     if is_post:
                         self._last_post_error = body or ""
-                    logger.error("MM API %s %s → %s: %s", method, path, resp.status, body[:200])  # health: allow HX017 -- server error body, not a message
+                    log_error("MM API %s %s → %s: %s", method, path, resp.status, body[:200])  # health: allow HX017 -- server error body, not a message
                     return {}
                 return await resp.json()
         except aiohttp.ClientError as exc:
             if is_post:
                 self._last_post_error = str(exc)
-            logger.error("MM API %s %s network error: %s", method, path, exc)
+            log_error("MM API %s %s network error: %s", method, path, exc)
             return {}
 
     async def _api_get(self, path: str) -> dict[str, Any]:
@@ -309,7 +316,24 @@ class MattermostAdapter(BasePlatformAdapter):
             root_id = metadata.get("thread_id") or metadata.get("root_id")
             if root_id:
                 payload["parent_id"] = str(root_id)
-        await self._api_post(f"users/{self._bot_user_id}/typing", payload)
+        async with self._typing_lock:
+            if monotonic() < self._typing_retry_at:
+                return
+            # Reserve before awaiting: concurrent threads and cancelled probes share the cooldown.
+            self._typing_retry_at = monotonic() + 60
+            try:
+                data = await self._api_post(f"users/{self._bot_user_id}/typing", payload)
+            except TimeoutError:
+                log = logger.debug if self._typing_failures else logger.warning
+                log("Mattermost typing request timed out; cooling down for 60s")
+                data = {}
+            if not data:
+                self._typing_failures += 1
+                return
+            if self._typing_failures:
+                logger.info("Mattermost typing recovered after %d failed probes", self._typing_failures)
+            self._typing_failures = 0
+            self._typing_retry_at = 0.0
 
     async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult:
         payload = _with_mentions_disabled({"message": self.format_message(content)})
