@@ -1102,6 +1102,20 @@ def _kill_process_windows(proc) -> None:
         proc.wait(timeout=2.0)
 
 
+def _scope_foreground_command(args: list[str], run_env: dict) -> tuple[list[str], dict]:
+    """In the supervised gateway, run a foreground command in its own memory-capped systemd scope
+    (same as background workers, #70716): a runaway command is OOM-killed alone instead of
+    dragging the gateway cgroup into MemoryHigh throttling and stalling every platform."""
+    from tools import process_registry as pr  # local: process_registry imports this module
+
+    if not (pr._IS_LINUX and pr._is_supervised_gateway_process() and pr._systemd_run_user_scope_available()):
+        return args, run_env
+    import uuid
+
+    scoped = pr._build_systemd_scope_argv(args, unit_suffix=f"fg-{uuid.uuid4().hex[:12]}")
+    return scoped, (pr.systemd_user_bus_env(run_env) if scoped is not args else run_env)
+
+
 class LocalEnvironment(BaseEnvironment):
     """Run commands directly on the host: every execute() spawns a fresh bash;
     the session snapshot preserves exported env vars across calls (unless
@@ -1232,6 +1246,7 @@ class LocalEnvironment(BaseEnvironment):
             cmd_string = _append_dropped_path_entries(cmd_string, run_env.get("PATH", ""))
             cmd_string = _prepend_shell_init(cmd_string, _resolve_shell_init_files())
         args = [bash, *(["-l"] if login else []), "-c", cmd_string]
+        args, run_env = _scope_foreground_command(args, run_env)
         self._recover_cwd()
         # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
         # its group to the owner-death supervisor and _wait_for_process releases it.
