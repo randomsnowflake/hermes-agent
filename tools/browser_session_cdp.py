@@ -150,10 +150,10 @@ def ensure_cdp_supervisor(task_id: str) -> None:
         logger.debug("CDP supervisor attach for task=%s failed (non-fatal): %s", task_id, exc)
 
 
-def stop_cdp_supervisor(task_id: str) -> None:
-    """Stop ``task_id``'s CDP supervisor if one exists."""
+def stop_cdp_supervisor(task_id: str, *, endpoint: tuple[str, str] | None = None) -> None:
+    """Stop a task's supervisor, optionally only for a matching (profile home, CDP URL)."""
     try:
         from tools.browser_supervisor import SUPERVISOR_REGISTRY
-        SUPERVISOR_REGISTRY.stop(task_id)
+        SUPERVISOR_REGISTRY.stop(task_id, endpoint=endpoint)
     except Exception as exc:  # health: allow BLE001 -- teardown must never abort on a supervisor error
         logger.debug("CDP supervisor stop for task=%s failed (non-fatal): %s", task_id, exc)

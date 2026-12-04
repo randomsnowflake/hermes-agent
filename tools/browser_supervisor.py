@@ -526,8 +526,12 @@ class _SupervisorRegistry:
         with self._lock:
             return self._by_task.get(task_id)
 
-    def _pop(self, task_id: str) -> Optional[CDPSupervisor]:
+    def _pop(self, task_id: str, *, endpoint: tuple[str, str] | None = None) -> Optional[CDPSupervisor]:
         with self._lock:
+            if endpoint is not None:
+                current = self._by_task.get(task_id)
+                if current is None or endpoint != (self._home_by_task.get(task_id), current.cdp_url):
+                    return None
             self._home_by_task.pop(task_id, None)
             return self._by_task.pop(task_id, None)
 
@@ -568,8 +572,8 @@ class _SupervisorRegistry:
             self._home_by_task[task_id] = home
         return supervisor
 
-    def stop(self, task_id: str) -> None:
-        supervisor = self._pop(task_id)
+    def stop(self, task_id: str, *, endpoint: tuple[str, str] | None = None) -> None:
+        supervisor = self._pop(task_id, endpoint=endpoint)
         if supervisor is not None:
             supervisor.stop()
 

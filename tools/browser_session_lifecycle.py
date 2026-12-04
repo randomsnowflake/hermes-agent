@@ -153,6 +153,15 @@ def cleanup_single_session(cache_key: str) -> None:
         session_info = bs._active_sessions.pop(cache_key, None)
     _forget_session_tracking(cache_key)
     if session_info:
+        # browser_exec attaches its vault supervisor under the bare task, not the tagged backend key.
+        task = bs.owner_task_id(cache_key)
+        if (
+            task != cache_key
+            and (home := session_info.get("home_key"))
+            and (url := session_info.get("cdp_url"))
+            and not ((launcher := session_info.get("launcher_key")) and _launcher_key_in_use(launcher, session_info))
+        ):
+            stop_cdp_supervisor(task, endpoint=(home, url))
         release_session_backend(cache_key, session_info)
         logger.debug("Closed browser session %s", cache_key)
 

@@ -5,6 +5,8 @@ from unittest.mock import Mock
 from plugins.browser.browser_use import provider as browser_use_provider
 from tools import browser_session as bs
 from tools import browser_session_cloud as bs_cloud
+from tools import browser_session_lifecycle as lifecycle
+from tools.browser_supervisor import _SupervisorRegistry
 
 
 def _isolate_browser_state(monkeypatch):
@@ -93,3 +95,31 @@ def test_expired_cloud_session_is_replaced_without_reusing_dead_cdp(monkeypatch)
     # The supervisor WebSocket on the dead endpoint closes first, then the provider session, and only
     # then is the replacement created: nothing keeps driving the expired CDP URL.
     assert events == [("stop", "task-1"), ("close", "browser-session-old"), ("create", "task-1")]
+
+
+def test_idle_cleanup_stops_matching_browser_exec_supervisor(monkeypatch):
+    _isolate_browser_state(monkeypatch)
+    registry = _SupervisorRegistry()
+    monkeypatch.setattr("tools.browser_supervisor.SUPERVISOR_REGISTRY", registry)
+    events = []
+    url = "ws://localhost:9001/devtools/browser/1"
+    for task, supervisor_url, owner in [
+        ("same", url, "home"),
+        ("other-url", url + "2", "home"),
+        ("other-home", url, "different-home"),
+        ("shared", url, "home"),
+    ]:
+        key = f"{task}@profile"
+        bs._active_sessions[key] = {"cdp_url": url, "home_key": "home"}
+        supervisor = Mock(cdp_url=supervisor_url)
+        supervisor.stop.side_effect = lambda task=task: events.append(("stop", task))
+        registry._by_task[task] = supervisor
+        registry._home_by_task[task] = owner
+    bs._active_sessions["shared@profile"]["launcher_key"] = "shared-launcher"
+    bs._active_sessions["still-open@profile"] = {"launcher_key": "shared-launcher"}
+    monkeypatch.setattr(lifecycle, "_close_cloud_session", lambda _: events.append("close"))
+
+    for task in ("same", "other-url", "other-home", "shared"):
+        lifecycle.cleanup_single_session(f"{task}@profile")
+
+    assert events == [("stop", "same"), "close", "close", "close", "close"]
