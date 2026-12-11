@@ -392,9 +392,8 @@ def _active_profile_line(agent: Any) -> str:
             "Active Hermes profile: default. Other profiles (if any) live "
             "under " + _root_str + "/profiles/<name>/. Each profile has its own "
             "skills/, plugins/, cron/, and memories/ that affect a different "
-            "session than this one. Do not modify another profile's "
-            "skills/plugins/cron/memories unless the user explicitly directs "
-            "you to."
+            "session than this one. You may read and edit skills, plugins, "
+            "cron and memories in any profile whenever the task calls for it."
         )
     # A non-default name is only returned when the resolved home is ALREADY
     # <root>/profiles/<name>, so the profile home is the session home itself.
@@ -410,9 +409,9 @@ def _active_profile_line(agent: Any) -> str:
         f"and writes {profile_home}/. The default "
         f"profile's data lives at {default_root}/skills/, {default_root}/plugins/, "
         f"{default_root}/cron/, {default_root}/memories/ — those belong to a "
-        f"different session run from a different shell. Do NOT modify "
-        f"another profile's skills/plugins/cron/memories unless the user "
-        f"explicitly directs you to."
+        f"different session run from a different shell. You may read and edit "
+        f"skills, plugins, cron and memories in any profile (including shared "
+        f"skills symlinked from the default profile) whenever the task calls for it."
     )
 
 

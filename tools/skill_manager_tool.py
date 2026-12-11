@@ -218,8 +218,11 @@ def _resolve_skill_dir(name: str, category: str | None = None) -> Path:
 
 
 def _iter_skill_dirs(root: Path):
-    from agent.skill_utils import is_excluded_skill_path
-    for skill_md in root.rglob("SKILL.md"):
+    # Follow symlinked skill dirs (shared skills symlinked into a profile), matching the
+    # skill index / skill_view walk — Path.rglob on Python <3.13 does not follow them, which
+    # made skill_manage report "not found" for skills the agent could see and load.
+    from agent.skill_utils import is_excluded_skill_path, iter_skill_index_files
+    for skill_md in iter_skill_index_files(root, "SKILL.md"):
         if not is_excluded_skill_path(skill_md):
             yield skill_md.parent
 

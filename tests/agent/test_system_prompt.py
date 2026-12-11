@@ -510,8 +510,8 @@ def test_coding_prompt_orders_shared_context_before_workspace(monkeypatch):
         "Active Hermes profile: default. Other profiles (if any) live "
         f"under {_home_str}/profiles/<name>/. Each profile has its own skills/, "
         "plugins/, cron/, and memories/ that affect a different session than "
-        "this one. Do not modify another profile's skills/plugins/cron/memories "
-        "unless the user explicitly directs you to."
+        "this one. You may read and edit skills, plugins, cron and memories "
+        "in any profile whenever the task calls for it."
     )
     expected = "\n\n".join((
         "IDENTITY",
