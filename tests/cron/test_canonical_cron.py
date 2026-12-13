@@ -77,3 +77,54 @@ def test_lost_cron_ack_retains_identity_instead_of_reporting_failure(tmp_path, m
     records = list((get_hermes_home() / 'cron' / 'admissions').glob('*.json'))
     assert len(records) == 1
     assert json.loads(records[0].read_text())['params']['request_id'] == 'fire'
+
+
+def test_admitted_cron_redials_lost_gateway_without_resubmitting(monkeypatch):
+    from cron import scheduler_authority
+    from hermes_cli import gateway_client
+    calls, dials = [], []
+    real_sleep = asyncio.sleep
+
+    class Peer:
+        async def rpc(self, method, **params):
+            calls.append(method)
+            if method == 'cron.submit':
+                return {'session_id': 's', 'admission_id': 'a'}
+            if len(dials) == 1:  # the owner loop stalls: this socket dies mid-poll
+                raise gateway_client.GatewayClientError(gateway_client.DISCONNECTED)
+            assert params == {'session_id': 's', 'admission_id': 'a'}
+            return {'status': 'terminal', 'result': [True, 'doc', 'answer', None]}
+
+    @asynccontextmanager
+    async def connected():
+        dials.append(1)
+        yield Peer()
+
+    monkeypatch.setattr(gateway_client, 'connect_gateway', connected)
+    monkeypatch.setattr(asyncio, 'sleep', lambda _s: real_sleep(0))
+    result = scheduler_authority.run_canonical_job({'id': 'job'}, execution_id='fire-redial')
+    assert result == (True, 'doc', 'answer', None)
+    assert calls == ['cron.submit', 'cron.status', 'cron.status'] and len(dials) == 2
+
+
+def test_admitted_cron_still_pauses_after_redial_window(monkeypatch):
+    from cron import scheduler_authority
+    from hermes_cli import gateway_client
+    import pytest
+    real_sleep = asyncio.sleep
+
+    class Peer:
+        async def rpc(self, method, **params):
+            if method == 'cron.submit':
+                return {'session_id': 's', 'admission_id': 'a'}
+            raise gateway_client.GatewayClientError(gateway_client.DISCONNECTED)
+
+    @asynccontextmanager
+    async def connected():
+        yield Peer()
+
+    monkeypatch.setattr(gateway_client, 'connect_gateway', connected)
+    monkeypatch.setattr(scheduler_authority, 'REDIAL_WINDOW', 0)
+    monkeypatch.setattr(asyncio, 'sleep', lambda _s: real_sleep(0))
+    with pytest.raises(scheduler_authority.CronExecutionUnknown):
+        scheduler_authority.run_canonical_job({'id': 'job'}, execution_id='fire-window')
