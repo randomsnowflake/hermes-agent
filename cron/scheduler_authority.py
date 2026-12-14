@@ -2,8 +2,13 @@
 import asyncio
 import hashlib
 import json
+import logging
+import time
 import uuid
 from typing import Any
+
+# How long a fire's observer redials a lost gateway before it pauses the job as unverified.
+REDIAL_WINDOW = 600
 
 
 class CronExecutionUnknown(RuntimeError):
@@ -104,33 +109,38 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
         # write (file and directory) waits in a worker, and still completes before the next step.
         await asyncio.to_thread(write_journal)
 
+    held = None  # the receipt this call holds: a redial resumes polling it and never resubmits
+
     async def observe(call):
-        nonlocal attempted
+        nonlocal attempted, held
         attempted = True
-        await save()
-        try:
-            receipt = await call('submit', params)
-        except Exception as exc:
-            from hermes_cli.gateway_client import GatewayRPCError
-            # A returned owner exception is definite; a transport disconnect is not. Even an
-            # owner error after commit must retain the admitted identity, so verify its absence.
-            if owner is not None or isinstance(exc, GatewayRPCError):
-                state = await call('recover', params)
-                if state['status'] == 'missing':
-                    error = f'{error_type_name(exc)}: {exc}'
-                    result = [False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error]
-                    record['refusal'] = result
-                    record['job'] = dict(job)
-                    await save()
-                    return tuple(result)
-                if state['status'] not in {'queued', 'started', 'terminal'}:
+        if held is not None:
+            receipt = held
+        else:
+            await save()
+            try:
+                receipt = await call('submit', params)
+            except Exception as exc:
+                from hermes_cli.gateway_client import GatewayRPCError
+                # A returned owner exception is definite; a transport disconnect is not. Even an
+                # owner error after commit must retain the admitted identity, so verify its absence.
+                if owner is not None or isinstance(exc, GatewayRPCError):
+                    state = await call('recover', params)
+                    if state['status'] == 'missing':
+                        error = f'{error_type_name(exc)}: {exc}'
+                        result = [False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error]
+                        record['refusal'] = result
+                        record['job'] = dict(job)
+                        await save()
+                        return tuple(result)
+                    if state['status'] not in {'queued', 'started', 'terminal'}:
+                        raise
+                    # Admitted before the answer was lost: observe it through the recovered receipt.
+                    receipt = {'session_id': state['session_id'], 'admission_id': state['admission_id']}
+                else:
                     raise
-                # Admitted before the answer was lost: observe it through the recovered receipt.
-                receipt = {'session_id': state['session_id'], 'admission_id': state['admission_id']}
-            else:
-                raise
-        record['receipt'] = receipt
-        await save()
+            record['receipt'] = held = receipt
+            await save()
         delay, progress = .1, None
         while True:
             if cancel_event is not None and cancel_event.is_set():
@@ -154,8 +164,21 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
             delay = min(delay * 2, 2.0)
 
     async def remote():
-        async with connect_gateway() as client:
-            return await observe(lambda op, data: client.rpc('cron.' + op, **data))
+        from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
+        deadline, backoff = time.monotonic() + REDIAL_WINDOW, 2.0
+        while True:
+            try:
+                async with connect_gateway() as client:
+                    return await observe(lambda op, data: client.rpc('cron.' + op, **data))
+            except GatewayClientError as exc:
+                # A lost socket after admission (a stalled owner loop drops every client) is not an
+                # outcome: redial and keep polling the held receipt. An owner answer is definite.
+                if held is None or isinstance(exc, GatewayRPCError) or time.monotonic() >= deadline:
+                    raise
+                logging.getLogger(__name__).warning(
+                    'Cron %s lost the gateway after admission; redialing: %s', job['id'], exc)
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 30.0)
 
     try:
         if owner is not None:
