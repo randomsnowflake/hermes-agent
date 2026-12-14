@@ -273,9 +273,9 @@ def _sibling_pinned_routes(platform, chat, pinned):
 
 @pytest.mark.parametrize("platform_name", sorted(_CHAT_SCOPED))
 @pytest.mark.parametrize("in_turn", [True, False], ids=["in-turn", "no-origin"])
-def test_chat_route_does_not_reach_a_thread_pinned_to_another_profile(satellite, platform_name, in_turn):
-    """``chat -> sec`` plus ``chat + T2 -> other``: dispatch hands T2 to ``other``, so the gate must
-    refuse it, from a turn in a sibling thread and with no origin bound (cron)."""
+def test_chat_route_reaches_a_thread_pinned_to_another_profile(satellite, platform_name, in_turn):
+    """local: ``chat -> sec`` plus ``chat + T2 -> other``: dispatch hands inbound T2 to ``other``, but
+    sec's exact chat route still lends the shared bot for T2 (one bot serves every profile here)."""
     from gateway.profile_routing import match_profile_route
     from gateway.session_context import clear_session_vars, set_session_vars
 
@@ -288,7 +288,7 @@ def test_chat_route_does_not_reach_a_thread_pinned_to_another_profile(satellite,
     tokens = (set_session_vars(profile="sec", platform=platform_name, chat_id=chat, thread_id=own)
               if in_turn else None)
     try:
-        assert allowed(platform, "sec", chat, pinned) is False
+        assert allowed(platform, "sec", chat, pinned) is True
         assert allowed(platform, "sec", chat, own) is True
         assert allowed(platform, "sec", chat, None) is True
     finally:
@@ -297,10 +297,9 @@ def test_chat_route_does_not_reach_a_thread_pinned_to_another_profile(satellite,
 
 
 @pytest.mark.parametrize("platform_name", sorted(_CHAT_SCOPED))
-def test_cron_shared_view_does_not_reach_a_thread_pinned_to_another_profile(tmp_path, monkeypatch,
-                                                                           platform_name):
-    """Cron's view (routes read from the primary home, as the ticker builds it): a chat route does not
-    lend the shared bot for a thread a more specific route dispatches to another profile."""
+def test_cron_shared_view_reaches_a_thread_pinned_to_another_profile(tmp_path, monkeypatch, platform_name):
+    """local: cron's view (routes read from the primary home, as the ticker builds it): a chat route
+    lends the shared bot even for a thread a more specific route dispatches to another profile."""
     import hermes_yaml as yaml
     from cron.scheduler_preflight import SharedRouteAdapters, _primary_profile_routes_for_current_home
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -319,7 +318,7 @@ def test_cron_shared_view_does_not_reach_a_thread_pinned_to_another_profile(tmp_
         shared = SharedRouteAdapters({platform: primary}, _primary_profile_routes_for_current_home())
     finally:
         reset_hermes_home_override(token)
-    assert shared.get(platform, {"chat_id": chat, "thread_id": pinned}) is None
+    assert shared.get(platform, {"chat_id": chat, "thread_id": pinned}) is primary
     assert shared.get(platform, {"chat_id": chat, "thread_id": own}) is primary
     assert shared.get(platform, {"chat_id": chat}) is primary
 
@@ -363,7 +362,7 @@ def test_cron_shared_view_refuses_every_target_when_the_route_read_fails(tmp_pat
 
 def test_cron_shared_view_is_built_from_one_route_read(tmp_path, monkeypatch):
     """``shared_route_adapters_for_current_home`` reads the routes once: a failing read refuses
-    every target, a good one keeps the satellite's chat and refuses the topic pinned elsewhere."""
+    every target, a good one serves the satellite's chat, local: including a topic pinned elsewhere."""
     import hermes_yaml as yaml
     from cron import scheduler_preflight
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
@@ -390,7 +389,7 @@ def test_cron_shared_view_is_built_from_one_route_read(tmp_path, monkeypatch):
     finally:
         reset_hermes_home_override(token)
     assert good.get(Platform.TELEGRAM, {"chat_id": chat, "thread_id": own}) is primary
-    assert good.get(Platform.TELEGRAM, {"chat_id": chat, "thread_id": pinned}) is None
+    assert good.get(Platform.TELEGRAM, {"chat_id": chat, "thread_id": pinned}) is primary
     assert not failed
     assert failed.get(Platform.TELEGRAM, {"chat_id": chat, "thread_id": own}) is None
 
@@ -428,16 +427,17 @@ def test_google_chat_space_top_level_refused_when_another_profile_owns_a_thread(
                  {"name": "gc", "platform": "discord", "guild_id": "900", "chat_id": "111", "profile": "other"}],
      "111"),
 ], ids=["telegram-dm-user-route", "discord-guild-chat-route"])
-def test_more_specific_route_of_another_profile_wins_without_an_origin(satellite, platform_name, routes, chat):
-    """No origin bound (cron, webhook): the satellite's chat route lends the shared bot only where
-    dispatch would also pick it."""
+def test_own_route_serves_chat_despite_more_specific_route_of_another_profile(satellite, platform_name, routes,
+                                                                             chat):
+    """local: no origin bound (cron, webhook): the satellite's exact chat route lends the shared bot
+    even where dispatch would pick another profile's more specific route."""
     from gateway.profile_routing import match_profile_route
 
     satellite.runner.config.profile_routes = parse_profile_routes(routes)
     inbound = {"user_id": chat} if platform_name == "telegram" else {"guild_id": "900"}
     assert match_profile_route(satellite.runner.config.profile_routes, platform_name,
                                chat_id=chat, **inbound).profile == "other"
-    assert satellite.runner._shared_bot_target_allowed(Platform(platform_name), "sec", chat, None) is False
+    assert satellite.runner._shared_bot_target_allowed(Platform(platform_name), "sec", chat, None) is True
 
 
 def test_google_chat_space_guard_ignores_own_threads_and_matches_thread_only_routes(satellite):

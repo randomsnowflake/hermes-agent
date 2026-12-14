@@ -424,23 +424,11 @@ class SharedRouteAdapters:
                 str(chat_id) if route.user_id and platform_key == "telegram" else None
             )
             matched = dict(guild_id=route.guild_id, chat_id=chat_id, thread_id=thread_id, user_id=route_user_id)
-            if not route.matches(str(route.platform), **matched):
-                continue
-            if self._dispatch_winner(route, matched, platform_key).profile == route.profile:
+            # local: an exact route naming this profile authorizes the send even when dispatch would
+            # pick another profile's equal/more specific route for that chat (all profiles share one bot here).
+            if route.matches(str(route.platform), **matched):
                 return True
         return False
-
-    def _dispatch_winner(self, route, matched, platform_key):
-        """The route dispatch would pick for the target ``route`` matched: a chat-only route matches
-        every thread of its chat, but a more specific route pinning one of them to another profile
-        takes that thread (#147602). Same predicate and most-specific-first order as
-        ``match_profile_route``; each guild is matched against itself, as above. ``route`` is itself
-        a candidate, so a winner always exists."""
-        candidates = sorted([*self._dispatch_routes, *self._routes], key=lambda r: r.specificity, reverse=True)
-        if platform_key == "telegram":  # a DM's chat id is its sender's user id (#104933)
-            matched = {**matched, "user_id": matched["chat_id"]}
-        return next((r for r in candidates
-                     if r.matches(str(route.platform), **{**matched, "guild_id": r.guild_id})), route)
 
 
 def shared_route_adapters_for_current_home(primary_adapters, own_adapters=None, owned=None) -> SharedRouteAdapters:

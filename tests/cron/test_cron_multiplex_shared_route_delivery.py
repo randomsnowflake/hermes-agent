@@ -550,3 +550,19 @@ def test_shared_route_adapters_observes_live_reconnect_hot_add_and_drop_mid_run(
         assert selected(sat_view, Platform.DISCORD) is None
     finally:
         reset_hermes_home_override(token)
+
+
+def test_own_exact_route_serves_chat_shared_with_another_profiles_route():
+    """local: several profiles cron-deliver into one shared-bot channel; a route naming this profile
+    authorizes it even when dispatch would pick another profile's equal or more specific route."""
+    primary = object()
+    mine = ProfileRoute(name="cron-opus", platform="mattermost", profile="opus", chat_id="C1")
+    others = [
+        ProfileRoute(name="human", platform="mattermost", profile="codex", chat_id="C1", user_id="U1"),
+        ProfileRoute(name="cron-codex", platform="mattermost", profile="codex", chat_id="C1"),
+    ]
+    shared = SharedRouteAdapters({Platform.MATTERMOST: primary}, [mine], dispatch_routes=[*others, mine])
+    assert shared.get(Platform.MATTERMOST, {"chat_id": "C1"}) is primary
+    assert shared.get(Platform.MATTERMOST, {"chat_id": "C1", "thread_id": "T9"}) is primary
+    # a chat no route maps to this profile stays a miss
+    assert shared.get(Platform.MATTERMOST, {"chat_id": "C2"}) is None
