@@ -81,6 +81,28 @@ def test_lost_cron_ack_retains_identity_instead_of_reporting_failure(tmp_path, m
     assert json.loads(records[0].read_text())['params']['request_id'] == 'fire'
 
 
+def test_update_pause_before_admission_retries_once_ready(monkeypatch):
+    from cron import scheduler_authority
+    from hermes_cli import gateway_client
+    from unittest.mock import AsyncMock
+    peer = AsyncMock()
+    peer.rpc.side_effect = [{'session_id': 's', 'admission_id': 'a'},
+                            {'status': 'terminal', 'result': [True, 'doc', 'answer', None]}]
+    sleep = AsyncMock()
+
+    @asynccontextmanager
+    async def connected():
+        if not sleep.await_count:
+            raise gateway_client.GatewayUnavailableError('paused', 'draining', 'update_paused')
+        yield peer
+
+    monkeypatch.setattr(gateway_client, 'connect_gateway', connected)
+    monkeypatch.setattr(asyncio, 'sleep', sleep)
+    result = scheduler_authority.run_canonical_job({'id': 'job'}, execution_id='fire-update')
+    assert result == (True, 'doc', 'answer', None)
+    assert [call.args[0] for call in peer.rpc.await_args_list] == ['cron.submit', 'cron.status']
+
+
 def test_admitted_cron_redials_lost_gateway_without_resubmitting(monkeypatch):
     from cron import scheduler_authority
     from hermes_cli import gateway_client
@@ -107,6 +129,35 @@ def test_admitted_cron_redials_lost_gateway_without_resubmitting(monkeypatch):
     result = scheduler_authority.run_canonical_job({'id': 'job'}, execution_id='fire-redial')
     assert result == (True, 'doc', 'answer', None)
     assert calls == ['cron.submit', 'cron.status', 'cron.status'] and len(dials) == 2
+
+
+def test_long_run_gets_a_fresh_redial_window_per_outage(monkeypatch):
+    from cron import scheduler_authority
+    from hermes_cli import gateway_client
+    from types import SimpleNamespace
+    clock, dials = [0.0], []
+    real_sleep = asyncio.sleep
+
+    class Peer:
+        async def rpc(self, method, **params):
+            if method == 'cron.submit':
+                return {'session_id': 's', 'admission_id': 'a'}
+            if len(dials) == 1 and clock[0] >= 3 * 3600:  # hours in, one socket drop
+                raise gateway_client.GatewayClientError(gateway_client.DISCONNECTED)
+            clock[0] += 3600  # each answered poll lands an hour later: the run outlives REDIAL_WINDOW
+            return {'status': 'terminal' if len(dials) == 2 else 'started',
+                    'result': [True, 'doc', 'answer', None]}
+
+    @asynccontextmanager
+    async def connected():
+        dials.append(1)
+        yield Peer()
+
+    monkeypatch.setattr(gateway_client, 'connect_gateway', connected)
+    monkeypatch.setattr(scheduler_authority, 'time', SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(asyncio, 'sleep', lambda _s: real_sleep(0))
+    result = scheduler_authority.run_canonical_job({'id': 'job'}, execution_id='fire-long')
+    assert result == (True, 'doc', 'answer', None) and len(dials) == 2
 
 
 def test_admitted_cron_still_pauses_after_redial_window(monkeypatch):

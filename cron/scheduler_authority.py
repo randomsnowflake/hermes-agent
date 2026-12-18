@@ -164,20 +164,34 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
             delay = min(delay * 2, 2.0)
 
     async def remote():
-        from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
+        from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError, GatewayUnavailableError
         deadline, backoff = time.monotonic() + REDIAL_WINDOW, 2.0
+
+        async def rpc(client, op, data):
+            nonlocal deadline, backoff
+            answer = await client.rpc('cron.' + op, **data)
+            # The owner answered: the window bounds one outage, not the whole (hours-long) run.
+            deadline, backoff = time.monotonic() + REDIAL_WINDOW, 2.0
+            return answer
+
         while True:
             try:
                 async with connect_gateway() as client:
-                    return await observe(lambda op, data: client.rpc('cron.' + op, **data))
+                    return await observe(lambda op, data: rpc(client, op, data))
             except GatewayClientError as exc:
                 # A lost socket after admission (a stalled owner loop drops every client) is not an
                 # outcome: redial and keep polling the held receipt. An owner answer is definite.
-                if held is None or isinstance(exc, GatewayRPCError) or time.monotonic() >= deadline:
+                # The update fence rejected the connection before any submit could have run.
+                waiting = (not attempted and isinstance(exc, GatewayUnavailableError)
+                           and exc.state == 'draining' and exc.reason_code == 'update_paused')
+                if (held is None and not waiting) or isinstance(exc, GatewayRPCError) or time.monotonic() >= deadline:
                     raise
                 logging.getLogger(__name__).warning(
+                    'Cron %s waiting for update before admission; redialing: %s' if waiting else
                     'Cron %s lost the gateway after admission; redialing: %s', job['id'], exc)
-            await asyncio.sleep(backoff)
+                await asyncio.sleep(min(backoff, deadline - time.monotonic()))
+                if waiting and (time.monotonic() >= deadline or (cancel_event is not None and cancel_event.is_set())):
+                    raise
             backoff = min(backoff * 2, 30.0)
 
     try:
